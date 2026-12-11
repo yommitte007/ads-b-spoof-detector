@@ -1,0 +1,66 @@
+{
+  "now": 1796999520,
+  "messages": 1234,
+  "aircraft": [
+    {
+      "hex": "406b90",
+      "flight": "BAW117",
+      "lat": 51.55,
+      "lon": -0.85,
+      "alt_baro": 34000,
+      "gs": 452,
+      "track": 275,
+      "baro_rate": 0,
+      "squawk": "2000",
+      "nic": 8,
+      "nac_p": 10,
+      "sil": 3,
+      "type": "A320"
+    },
+    {
+      "hex": "484a21",
+      "flight": "KLM102",
+      "lat": 51.95,
+      "lon": 1.35,
+      "alt_baro": 18000,
+      "gs": 385,
+      "track": 255,
+      "baro_rate": -900,
+      "squawk": "2000",
+      "nic": 8,
+      "nac_p": 10,
+      "sil": 3,
+      "type": "B789"
+    },
+    {
+      "hex": "4cae12",
+      "flight": "RYR8821",
+      "lat": 52.35,
+      "lon": -2.6,
+      "alt_baro": 29000,
+      "gs": 438,
+      "track": 105,
+      "baro_rate": 0,
+      "squawk": "2000",
+      "nic": 8,
+      "nac_p": 10,
+      "sil": 3,
+      "type": "B738"
+    },
+    {
+      "hex": "407a3f",
+      "flight": "EZY71AB",
+      "lat": 51.35,
+      "lon": 0.55,
+      "alt_baro": 31000,
+      "gs": 445,
+      "track": 78,
+      "baro_rate": 0,
+      "squawk": "2000",
+      "nic": 8,
+      "nac_p": 10,
+      "sil": 3,
+      "type": "A319"
+    }
+  ]
+}
