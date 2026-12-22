@@ -1058,14 +1058,30 @@
   // approach traffic around JFK or Heathrow is not judged by cruise limits,
   // and cruise traffic is not given terminal-area slack. Thresholds stay
   // generous on purpose: this is a spoofing detector, not a speed-limit check.
+  function altitudeJumpAllowanceFt(phaseAltJumpFt, dtSec){ return phaseAltJumpFt + 1500*((dtSec||0)/60); }
+  function isStalePositionAge(ageSec){ return ageSec!=null && ageSec>30; }
+  function shouldFlagAltitudeJump(prevAlt, alt, prevVs, gs, phaseAltJumpFt, dtSec){
+    if(prevAlt==null || alt==null) return false;
+    if(gs!=null && gs<60) return false;
+    var allowance=altitudeJumpAllowanceFt(phaseAltJumpFt, dtSec);
+    var dAlt=alt-prevAlt;
+    var expectedAltChange=((prevVs||0)/60)*(dtSec||0);
+    return Math.abs(dAlt)>allowance && Math.abs(dAlt-expectedAltChange)>allowance;
+  }
+  function openskyAltitudeFt(state){
+    var altM=state[13]!=null?state[13]:(state[7]!=null?state[7]:null);
+    return altM==null?null:Math.round(altM*3.28084);
+  }
+  function altText(alt){ return alt==null?"altitude not reported":Math.round(alt).toLocaleString()+" ft"; }
   function flightPhase(v){
-    var alt=v&&v.alt!=null?v.alt:0, vs=v&&v.vs!=null?v.vs:0, gs=v&&v.gs!=null?v.gs:0;
+    var altMissing=!v||v.alt==null;
+    var alt=altMissing?0:v.alt, vs=v&&v.vs!=null?v.vs:0, gs=v&&v.gs!=null?v.gs:0;
     var key,label,basis;
-    if(alt<=7000&&vs<=-400){ key="approach"; label="Approach/Landing"; basis="descending at "+Math.round(vs)+" ft/min through "+Math.round(alt).toLocaleString()+" ft"; }
-    else if(alt<=3500&&vs<0&&gs<=280){ key="approach"; label="Approach/Landing"; basis="low and descending at "+Math.round(alt).toLocaleString()+" ft and "+Math.round(gs)+" kt"; }
-    else if(vs>=500&&alt<20000){ key="climb"; label="Takeoff/Climb"; basis="climbing at "+Math.round(vs)+" ft/min through "+Math.round(alt).toLocaleString()+" ft"; }
-    else if(alt<=5000&&vs>0){ key="climb"; label="Takeoff/Climb"; basis="low and climbing at "+Math.round(alt).toLocaleString()+" ft"; }
-    else { key="cruise"; label="Cruise"; basis="at "+Math.round(alt).toLocaleString()+" ft with vertical rate "+Math.round(vs)+" ft/min, outside terminal climb and approach profiles"; }
+    if(!altMissing&&alt<=7000&&vs<=-400){ key="approach"; label="Approach/Landing"; basis="descending at "+Math.round(vs)+" ft/min through "+Math.round(alt).toLocaleString()+" ft"; }
+    else if(!altMissing&&alt<=3500&&vs<0&&gs<=280){ key="approach"; label="Approach/Landing"; basis="low and descending at "+Math.round(alt).toLocaleString()+" ft and "+Math.round(gs)+" kt"; }
+    else if(vs>=500&&(altMissing||alt<20000)){ key="climb"; label="Takeoff/Climb"; basis="climbing at "+Math.round(vs)+" ft/min through "+Math.round(alt).toLocaleString()+" ft"; }
+    else if(!altMissing&&alt<=5000&&vs>0){ key="climb"; label="Takeoff/Climb"; basis="low and climbing at "+Math.round(alt).toLocaleString()+" ft"; }
+    else { key="cruise"; label="Cruise"; basis=altMissing?"altitude not reported, vertical rate "+Math.round(vs)+" ft/min":"at "+Math.round(alt).toLocaleString()+" ft with vertical rate "+Math.round(vs)+" ft/min, outside terminal climb and approach profiles"; }
     var limits={
       approach:{speedLimitKt:380,altJumpFt:1800},
       climb:{speedLimitKt:480,altJumpFt:2500},
@@ -1184,9 +1200,9 @@
         "warn", atLabel);
       return;
     }
-    if(types.length===1&&LIGHT_OR_HELI_TYPES[types[0]]&&(ac.gs>260||ac.alt>22000)){
+    if(types.length===1&&LIGHT_OR_HELI_TYPES[types[0]]&&(ac.gs>260||(ac.alt!=null&&ac.alt>22000))){
       addFlag(ac,"typemismatch","Type and performance do not match: "+types[0],
-        "This track reports type "+types[0]+", a light aircraft or helicopter type, but also "+Math.round(ac.gs)+" kt at "+Math.round(ac.alt).toLocaleString()+" ft. That performance does not fit the reported type, so the identity or the type field is wrong.",
+        "This track reports type "+types[0]+", a light aircraft or helicopter type, but also "+Math.round(ac.gs)+" kt at "+altText(ac.alt)+". That performance does not fit the reported type, so the identity or the type field is wrong.",
         "warn", atLabel);
     }
   }
@@ -1256,7 +1272,7 @@
     {id:"typemismatch",name:"Aircraft type mismatch for ICAO hex",desc:"The same ICAO hex reporting two different aircraft types, a type that does not match the known registry entry for that hex, or a light aircraft or helicopter type reporting airliner speed or altitude.",weight:25},
     {id:"teleport",name:"Position jump (teleport)",desc:"Two consecutive reports imply a speed no airliner can fly. The position moved far further than the reported speed allows in the time between updates.",weight:40},
     {id:"speed",name:"Impossible ground speed (phase-aware)",desc:"Ground speed beyond the Flight Phase Context limit: above 380 kt in Approach/Landing, 480 kt in Takeoff/Climb, or 650 kt in Cruise. Real subsonic jets cruise near 450 to 500 kt and fly far slower on approach, so the phase limit cuts false positives in terminal airspace such as New York / JFK.",weight:35},
-    {id:"altjump",name:"Altitude jump (phase-aware)",desc:"Altitude steps by more than the Flight Phase Context limit with no matching vertical rate: 1,800 ft in Approach/Landing, 2,500 ft in Takeoff/Climb, or 3,000 ft in Cruise. Aircraft climb and descend smoothly in every phase, they do not step.",weight:30},
+    {id:"altjump",name:"Altitude jump (phase-aware)",desc:"Altitude steps by more than the Flight Phase Context limit plus 1,500 ft per minute of snapshot interval, with no matching vertical rate: 1,800 ft in Approach/Landing, 2,500 ft in Takeoff/Climb, or 3,000 ft in Cruise. Missing altitude and ground speeds below 60 kt do not flag. Aircraft climb and descend smoothly in every phase, they do not step.",weight:30},
     {id:"callsign",name:"Callsign / identity mismatch",desc:"The broadcast callsign does not match the operator registered to that ICAO address, or the callsign changes mid-flight. Suggests a misconfigured or spoofed identity.",weight:25},
     {id:"heading",name:"Impossible heading change",desc:"Heading swings by more than 90 degrees between updates at cruise speed. A real aircraft at 450 kt turns slowly, a few degrees per second at most.",weight:15},
     {id:"ghosttarget",name:"Radar / MLAT cross-check (Unverified Ghost Target)",desc:"Every flight gets a Radar/MLAT Cross-Check status. Every flight broadcasting ADS-B without MLAT, ASTERIX radar, primary radar or other independent confirmation is labelled an Unverified Ghost Target. It becomes a scored flag only when the track also has anomaly evidence. A clean ADS-B-only track keeps the label with no flag or risk points, because ADS-B-only is the normal state of the OpenSky REST feed, which does not publish MLAT positions.",weight:20},
@@ -1331,7 +1347,7 @@
     var at=atLabel||nowLabel();
     ac.risk=Math.min(100, ac.risk + (chk?chk.weight:10));
     ac.flags[checkId]={checkId:checkId, title:title, detail:detail, at:at, weight:chk?chk.weight:10,
-      evidence:{lat:ac.lat,lon:ac.lon,alt:Math.round(ac.alt),gs:Math.round(ac.gs),hdg:Math.round(ac.hdg),vs:Math.round(ac.vs||0),squawk:String(ac.squawk||""),callsign:ac.callsign,riskAfter:ac.risk}};
+      evidence:{lat:ac.lat,lon:ac.lon,alt:ac.alt==null?null:Math.round(ac.alt),gs:Math.round(ac.gs),hdg:Math.round(ac.hdg),vs:Math.round(ac.vs||0),squawk:String(ac.squawk||""),callsign:ac.callsign,positionAgeSec:ac.positionAgeSec==null?null:Math.round(ac.positionAgeSec),riskAfter:ac.risk}};
     state.alertSeq++;
     state.alerts.unshift({id:state.alertSeq, acKey:ac.key, callsign:ac.callsign, icao:ac.icao, title:title, detail:detail, when:at, severity:severity|| (ac.risk>=55?"crit":"warn")});
     if(typeof isWatched==="function" && isWatched(ac)){
@@ -1359,7 +1375,7 @@
     var dtH=(DT_SEC)/3600;
 
     state.aircraft.forEach(function(ac){
-      ac.prevLat=ac.lat; ac.prevLon=ac.lon; ac.prevAlt=ac.alt; ac.prevHdg=ac.hdg;
+      ac.prevLat=ac.lat; ac.prevLon=ac.lon; ac.prevAlt=ac.alt; ac.prevHdg=ac.hdg; ac.prevVs=ac.vs;
 
       // Scripted faults
       if(ac.kind==="ghost" && !ac.visible && state.tick>= (ac.hiddenUntil||3)){
@@ -1431,12 +1447,12 @@
       // Reported speed, judged against the Flight Phase Context limit
       var phase=flightPhase(ac);
       if(ac.gs>phase.speedLimitKt){
-        addFlag(ac,"speed","Impossible ground speed: "+Math.round(ac.gs)+" kt in "+phase.label,"Reported ground speed is "+Math.round(ac.gs)+" kt at "+Math.round(ac.alt).toLocaleString()+" ft. Flight Phase Context is "+phase.label+" ("+phase.basis+"), so the speed threshold is "+phase.speedLimitKt+" kt. A "+ac.type+" in this phase does not fly this fast, so the value is physically implausible.","crit");
+        addFlag(ac,"speed","Impossible ground speed: "+Math.round(ac.gs)+" kt in "+phase.label,"Reported ground speed is "+Math.round(ac.gs)+" kt at "+altText(ac.alt)+". Flight Phase Context is "+phase.label+" ("+phase.basis+"), so the speed threshold is "+phase.speedLimitKt+" kt. A "+ac.type+" in this phase does not fly this fast, so the value is physically implausible.","crit");
       }
       // Altitude jump, judged against the phase limit
-      var dAlt=ac.alt-ac.prevAlt;
-      if(state.tick>1 && Math.abs(dAlt)>phase.altJumpFt){
-        addFlag(ac,"altjump","Altitude jump of "+Math.abs(Math.round(dAlt)).toLocaleString()+" ft in 5 seconds ("+phase.label+")","Altitude stepped from "+Math.round(ac.prevAlt).toLocaleString()+" ft to "+Math.round(ac.alt).toLocaleString()+" ft between updates with no matching climb or descent rate. Flight Phase Context is "+phase.label+", so the altitude-jump threshold is "+phase.altJumpFt.toLocaleString()+" ft. Real altitude changes are smooth and continuous in every phase.","warn");
+      var dAlt=(ac.alt==null||ac.prevAlt==null)?null:ac.alt-ac.prevAlt;
+      if(state.tick>1 && shouldFlagAltitudeJump(ac.prevAlt,ac.alt,ac.prevVs,ac.gs,phase.altJumpFt,DT_SEC)){
+        addFlag(ac,"altjump","Altitude jump of "+Math.abs(Math.round(dAlt)).toLocaleString()+" ft in 5 seconds ("+phase.label+")","Altitude stepped from "+altText(ac.prevAlt)+" to "+altText(ac.alt)+" between updates with no matching climb or descent rate. Flight Phase Context is "+phase.label+", so the altitude-jump allowance is "+Math.round(altitudeJumpAllowanceFt(phase.altJumpFt,DT_SEC)).toLocaleString()+" ft. Real altitude changes are smooth and continuous in every phase.","warn");
       }
       // Callsign vs registry
       var reg=REGISTRY[ac.icao];
@@ -1644,7 +1660,7 @@
       +'<dl class="detail-grid">'
       +'<div><dt>ICAO address</dt><dd class="mono">'+esc(ac.icao)+'</dd></div>'
       +'<div><dt>'+(dataMode==="live"?"Origin country (OpenSky)":"Registered operator")+'</dt><dd>'+esc(reg?reg.operator:(ac.originCountry?ac.originCountry:"Unknown"))+'</dd></div>'
-      +'<div><dt>Altitude</dt><dd>'+Math.round(ac.alt).toLocaleString()+' ft</dd></div>'
+      +'<div><dt>Altitude</dt><dd>'+altText(ac.alt)+'</dd></div>'
       +'<div><dt>Ground speed</dt><dd>'+Math.round(ac.gs)+' kt</dd></div>'
       +'<div><dt>Heading</dt><dd>'+String(Math.round(ac.hdg)).padStart(3,"0")+'&deg;</dd></div>'
       +'<div><dt>Squawk</dt><dd class="mono">'+esc(ac.squawk)+'</dd></div>'
@@ -1696,8 +1712,9 @@
     var dt=(prev.epoch!=null&&cur.epoch!=null)?cur.epoch-prev.epoch:null;
     out.push("Moved "+dist.toFixed(2)+" NM from "+posLabel(prev.lat,prev.lon)+" to "+posLabel(cur.lat,cur.lon)
       +(dt&&dt>0?" in "+Math.round(dt)+" sec (implied "+Math.round(dist/(dt/3600))+" kt)":"")+".");
-    var dAlt=Math.round(cur.alt-prev.alt);
-    out.push("Altitude "+Math.round(prev.alt).toLocaleString()+" ft to "+Math.round(cur.alt).toLocaleString()+" ft ("+(dAlt>0?"+":"")+dAlt.toLocaleString()+" ft).");
+    if(prev.alt==null||cur.alt==null){ out.push("Altitude "+altText(prev.alt)+" to "+altText(cur.alt)+"."); }
+    else { var dAlt=Math.round(cur.alt-prev.alt);
+    out.push("Altitude "+Math.round(prev.alt).toLocaleString()+" ft to "+Math.round(cur.alt).toLocaleString()+" ft ("+(dAlt>0?"+":"")+dAlt.toLocaleString()+" ft)."); }
     var dGs=Math.round(cur.gs-prev.gs);
     out.push("Ground speed "+Math.round(prev.gs)+" kt to "+Math.round(cur.gs)+" kt ("+(dGs>0?"+":"")+dGs+" kt).");
     var dh=Math.round(cur.hdg-prev.hdg); if(dh>180)dh-=360; if(dh<-180)dh+=360;
@@ -1740,7 +1757,7 @@
       var stepFlags=Object.keys(ac.flags).map(function(f){return ac.flags[f];})
         .filter(function(f){ return f.at===cur.tLabel; });
       detail.innerHTML='<div class="timeline-detail"><strong>Step '+(timeline.index+1)+' · '+esc(cur.tLabel||"")+' · '
-        +esc(posLabel(cur.lat,cur.lon))+' · '+Math.round(cur.alt).toLocaleString()+' ft · '+Math.round(cur.gs)+' kt · heading '
+        +esc(posLabel(cur.lat,cur.lon))+' · '+altText(cur.alt)+' · '+Math.round(cur.gs)+' kt · heading '
         +String(Math.round(cur.hdg)).padStart(3,"0")+' degrees</strong><ul>'
         +timelineDelta(prev,cur).map(function(x){return "<li>"+esc(x)+"</li>";}).join("")
         +(stepFlags.length?stepFlags.map(function(f){return "<li><strong>Flag at this step:</strong> "+esc(f.title)+". "+esc(f.detail)+"</li>";}).join(""):"")
@@ -1754,13 +1771,13 @@
     stepsEl.innerHTML=obs.slice(start).map(function(o,i){
       var idx=start+i, prev=idx>0?obs[idx-1]:null;
       var dist=prev?nmBetween(prev.lat,prev.lon,o.lat,o.lon):0;
-      var dAlt=prev?Math.round(o.alt-prev.alt):0;
+      var dAlt=(prev&&o.alt!=null&&prev.alt!=null)?Math.round(o.alt-prev.alt):null;
       var hasFlag=Object.keys(ac.flags).some(function(f){ return ac.flags[f].at===o.tLabel; });
       return '<button type="button" class="timeline-step'+(idx===timeline.index?" selected":"")+'" data-timeline-index="'+idx+'">'
         +'<span class="t mono">'+(idx+1)+'. '+esc(o.tLabel||"")+'</span>'+(hasFlag?' <span class="flagmark">Flag</span>':"")
-        +'<span class="d mono">'+esc(posLabel(o.lat,o.lon))+' · '+Math.round(o.alt).toLocaleString()+' ft · '+Math.round(o.gs)+' kt · '
+        +'<span class="d mono">'+esc(posLabel(o.lat,o.lon))+' · '+altText(o.alt)+' · '+Math.round(o.gs)+' kt · '
         +String(Math.round(o.hdg)).padStart(3,"0")+' deg</span>'
-        +'<span class="d">'+esc(flightPhase(o).label)+' · '+(prev?"Moved "+dist.toFixed(1)+" NM, altitude "+(dAlt>0?"+":"")+dAlt.toLocaleString()+" ft since previous step":"First recorded report")
+        +'<span class="d">'+esc(flightPhase(o).label)+' · '+(prev?"Moved "+dist.toFixed(1)+" NM, altitude "+(dAlt==null?"not reported":(dAlt>0?"+":"")+dAlt.toLocaleString()+" ft")+" since previous step":"First recorded report")
         +(o.nic!=null?", NIC "+o.nic:"")+(o.nacP!=null?", NACp "+o.nacP:"")+'</span></button>';
     }).join("");
     stepsEl.scrollTop=scrollTop;
@@ -1994,7 +2011,7 @@
         ctx.fillStyle="#f2f7fb"; ctx.font=(selected?"700 ":"600 ")+"11px 'IBM Plex Mono', monospace";
         ctx.fillText(ac.callsign+(ac.risk>=25?"  "+ac.risk:""), p.x+13, p.y-2);
         ctx.fillStyle="#b9cbdc"; ctx.font="10px 'IBM Plex Mono', monospace";
-        ctx.fillText("FL"+Math.round(ac.alt/100)+" "+Math.round(ac.gs)+"kt · "+flightPhase(ac).label+(radarMlatStatus(ac).key==="ghost"?" · GHOST TARGET":""), p.x+13, p.y+11);
+        ctx.fillText((ac.alt==null?"ALT --":"FL"+Math.round(ac.alt/100))+" "+Math.round(ac.gs)+"kt · "+flightPhase(ac).label+(radarMlatStatus(ac).key==="ghost"?" · GHOST TARGET":""), p.x+13, p.y+11);
         ctx.shadowBlur=0;
       }
     });
@@ -2258,28 +2275,29 @@
     if(!prev || !dtSec || dtSec<1) {
       // First sighting: only checks that need no history
       var ph0=flightPhase(ac);
-      if(ac.gs>ph0.speedLimitKt) addFlag(ac,"speed","Impossible ground speed: "+Math.round(ac.gs)+" kt in "+ph0.label,"Live track reports "+Math.round(ac.gs)+" kt at "+Math.round(ac.alt).toLocaleString()+" ft. Flight Phase Context is "+ph0.label+" ("+ph0.basis+"), so the speed threshold is "+ph0.speedLimitKt+" kt. That is implausible for a normal transport aircraft in this phase.","crit");
+      if(ac.gs>ph0.speedLimitKt) addFlag(ac,"speed","Impossible ground speed: "+Math.round(ac.gs)+" kt in "+ph0.label,"Live track reports "+Math.round(ac.gs)+" kt at "+altText(ac.alt)+". Flight Phase Context is "+ph0.label+" ("+ph0.basis+"), so the speed threshold is "+ph0.speedLimitKt+" kt. That is implausible for a normal transport aircraft in this phase.","crit");
       if(ac.squawk==="7500"||ac.squawk==="7600"||ac.squawk==="7700") addFlag(ac,"squawk","Emergency squawk "+ac.squawk,"This live track is squawking "+ac.squawk+". Verify by voice and radar before acting.","warn");
       return;
     }
     var dtH=dtSec/3600;
+    var staleComparison=isStalePositionAge(prev.positionAgeSec)||isStalePositionAge(ac.positionAgeSec);
+    var ageEvidence=" Position report age: previous "+(prev.positionAgeSec==null?"unknown":Math.round(prev.positionAgeSec)+" sec")+", current "+(ac.positionAgeSec==null?"unknown":Math.round(ac.positionAgeSec)+" sec")+".";
     var moved=nmBetween(prev.lat,prev.lon,ac.lat,ac.lon);
     var implied=moved/dtH;
-    if(implied>700 && implied>ac.gs*1.8){
-      addFlag(ac,"teleport","Position jump: implied speed "+Math.round(implied)+" kt","Between live updates ("+Math.round(dtSec)+" sec apart) this track moved "+moved.toFixed(1)+" NM, an implied speed of about "+Math.round(implied)+" kt, while reporting "+Math.round(ac.gs)+" kt. The position feed for this track is untrustworthy.","crit");
+    if(!staleComparison && implied>700 && implied>ac.gs*1.8){
+      addFlag(ac,"teleport","Position jump: implied speed "+Math.round(implied)+" kt","Between live updates ("+Math.round(dtSec)+" sec apart) this track moved "+moved.toFixed(1)+" NM, an implied speed of about "+Math.round(implied)+" kt, while reporting "+Math.round(ac.gs)+" kt. The position feed for this track is untrustworthy."+ageEvidence,"crit");
     }
     var phase=flightPhase(ac);
     if(ac.gs>phase.speedLimitKt){
-      addFlag(ac,"speed","Impossible ground speed: "+Math.round(ac.gs)+" kt in "+phase.label,"Live track reports "+Math.round(ac.gs)+" kt at "+Math.round(ac.alt).toLocaleString()+" ft. Flight Phase Context is "+phase.label+" ("+phase.basis+"), so the speed threshold is "+phase.speedLimitKt+" kt.","crit");
+      addFlag(ac,"speed","Impossible ground speed: "+Math.round(ac.gs)+" kt in "+phase.label,"Live track reports "+Math.round(ac.gs)+" kt at "+altText(ac.alt)+". Flight Phase Context is "+phase.label+" ("+phase.basis+"), so the speed threshold is "+phase.speedLimitKt+" kt.","crit");
     }
-    var expectedAltChange=(prev.vs/60)*dtSec;
-    var dAlt=ac.alt-prev.alt;
-    if(Math.abs(dAlt-expectedAltChange)>phase.altJumpFt && Math.abs(dAlt)>phase.altJumpFt){
-      addFlag(ac,"altjump","Altitude jump of "+Math.abs(Math.round(dAlt)).toLocaleString()+" ft between live updates ("+phase.label+")","Altitude stepped from "+Math.round(prev.alt).toLocaleString()+" ft to "+Math.round(ac.alt).toLocaleString()+" ft in about "+Math.round(dtSec)+" seconds, which does not match its reported vertical rate of "+Math.round(prev.vs)+" ft/min. Flight Phase Context is "+phase.label+", so the altitude-jump threshold is "+phase.altJumpFt.toLocaleString()+" ft unexplained by vertical rate.","warn");
+    var dAlt=(ac.alt==null||prev.alt==null)?null:ac.alt-prev.alt;
+    if(!staleComparison && shouldFlagAltitudeJump(prev.alt,ac.alt,prev.vs,ac.gs,phase.altJumpFt,dtSec)){
+      addFlag(ac,"altjump","Altitude jump of "+Math.abs(Math.round(dAlt)).toLocaleString()+" ft between live updates ("+phase.label+")","Altitude stepped from "+altText(prev.alt)+" to "+altText(ac.alt)+" in about "+Math.round(dtSec)+" seconds, which does not match its reported vertical rate of "+Math.round(prev.vs)+" ft/min. Flight Phase Context is "+phase.label+", so the altitude-jump allowance is "+Math.round(altitudeJumpAllowanceFt(phase.altJumpFt,dtSec)).toLocaleString()+" ft unexplained by vertical rate."+ageEvidence,"warn");
     }
     var dh=Math.abs(ac.hdg-prev.hdg); if(dh>180) dh=360-dh;
-    if(dh>90 && ac.gs>300){
-      addFlag(ac,"heading","Impossible heading change of "+Math.round(dh)+" degrees","Heading swung "+Math.round(dh)+" degrees between live updates at "+Math.round(ac.gs)+" kt.","warn");
+    if(!staleComparison && dh>90 && ac.gs>300){
+      addFlag(ac,"heading","Impossible heading change of "+Math.round(dh)+" degrees","Heading swung "+Math.round(dh)+" degrees between live updates at "+Math.round(ac.gs)+" kt."+ageEvidence,"warn");
     }
     if(ac.squawk==="7500"||ac.squawk==="7600"||ac.squawk==="7700"){
       addFlag(ac,"squawk","Emergency squawk "+ac.squawk,"This live track is squawking "+ac.squawk+". Verify by voice and radar before acting.","warn");
@@ -2327,14 +2345,13 @@
         seen[icao]=true;
         var callsign=(s[1]?String(s[1]).trim():"") || ("ICAO "+icao);
         var lat=s[6], lon=s[5];
-        var altM=(s[13]!=null?s[13]:(s[7]!=null?s[7]:0));
-        var alt=Math.round((altM||0)*3.28084);
+        var alt=openskyAltitudeFt(s); // null when both geometric and barometric altitude are missing, never 0
         var gs=Math.round(((s[9]||0)*1.94384));
         var hdg=(s[10]!=null?s[10]:0);
         var vs=Math.round(((s[11]||0)*196.85));
         var squawk=s[14]?String(s[14]):"-";
         var prevSnap=null, prevAc=liveStore[icao];
-        if(prevAc){ prevSnap={lat:prevAc.lat, lon:prevAc.lon, alt:prevAc.alt, hdg:prevAc.hdg, vs:prevAc.vs, at:prevAc._fetchEpoch||fetchEpoch}; }
+        if(prevAc){ prevSnap={lat:prevAc.lat, lon:prevAc.lon, alt:prevAc.alt, hdg:prevAc.hdg, vs:prevAc.vs, positionAgeSec:prevAc.positionAgeSec==null?null:prevAc.positionAgeSec, at:prevAc._fetchEpoch||fetchEpoch}; }
         var ac=prevAc || {key:"live-"+icao, icao:icao, kind:"live", flags:{}, risk:0, trail:[], obs:[], visible:true, faultDone:false};
         ac.callsign=callsign; ac.type="ADS-B track"; ac.originCountry=s[2]||"Unknown";
         ac.route=(s[2]||"Unknown origin")+" · Live via OpenSky";
@@ -2634,7 +2651,7 @@
     return {
       icao:icao,
       callsign:String(pickField(raw,["callsign","flight","flight_id","ident"])||("ICAO "+icao)).trim()||("ICAO "+icao),
-      lat:lat, lon:lon, alt:alt==null?0:alt, gs:gs==null?0:gs, hdg:hdg==null?0:((hdg%360)+360)%360,
+      lat:lat, lon:lon, alt:alt==null?null:alt, gs:gs==null?0:gs, hdg:hdg==null?0:((hdg%360)+360)%360,
       vs:vs==null?0:vs,
       squawk:String(pickField(raw,["squawk","mode_a","modea_code"])||"-"),
       epoch:epoch, tLabel:epochLabel(epoch),
@@ -2645,6 +2662,7 @@
       sil:toNum(pickField(raw,["sil"])), rssi:toNum(pickField(raw,["rssi"])),
       positionSource:toNum(pickField(raw,["position_source","positionSource"])),
       sourceType:pickField(raw,["source","source_type"])||(raw.type && String(raw.type).indexOf("adsb")===0?raw.type:(raw.mlat?"MLAT":null)),
+      positionAgeSec:toNum(pickField(raw,["position_age_sec","positionAgeSec","seen_pos"])),
       mlatLat:toNum(pickField(raw,["mlat_lat","mlat_latitude"])),
       mlatLon:toNum(pickField(raw,["mlat_lon","mlat_longitude"]))
     };
@@ -2681,9 +2699,10 @@
         if(data && Array.isArray(data.aircraft)) return {rows:data.aircraft, snapshotEpoch:toNum(data.now), format:"dump1090 / readsb aircraft.json"};
         if(data && Array.isArray(data.states)){
           var rows=data.states.filter(function(s){ return s && s[5]!=null && s[6]!=null && !s[8]; }).map(function(s){
-            return {icao:s[0],callsign:s[1],lat:s[6],lon:s[5],altitude_ft:Math.round(((s[13]!=null?s[13]:s[7])||0)*3.28084),
+            return {icao:s[0],callsign:s[1],lat:s[6],lon:s[5],altitude_ft:openskyAltitudeFt(s),
               ground_speed_kt:Math.round((s[9]||0)*1.94384),heading:s[10],vertical_rate:Math.round((s[11]||0)*196.85),
-              squawk:s[14],timestamp:s[3]||data.time,position_source:s[16]};
+              squawk:s[14],timestamp:s[3]||data.time,position_source:s[16],
+              position_age_sec:(s[3]==null||data.time==null)?null:Math.max(0,data.time-s[3])};
           });
           return {rows:rows, snapshotEpoch:toNum(data.time), format:"OpenSky states JSON"};
         }
@@ -2725,12 +2744,12 @@
           kind:candidates.length?"ghost":"upload", flags:{}, risk:0, trail:[], obs:[], visible:true, faultDone:false,
           lat:r.lat,lon:r.lon,alt:r.alt,gs:r.gs,hdg:r.hdg,vs:r.vs,squawk:r.squawk,
           prevLat:r.lat,prevLon:r.lon,prevAlt:r.alt,prevHdg:r.hdg, reg:r.reg, nic:r.nic, nacP:r.nacP, sil:r.sil, rssi:r.rssi, sourceType:r.sourceType, positionSource:r.positionSource,
-          nonIcao:!!r.nonIcao, injectedGhost:!!r.injectedGhost};
+          nonIcao:!!r.nonIcao, injectedGhost:!!r.injectedGhost, positionAgeSec:r.positionAgeSec==null?null:r.positionAgeSec};
         tracks.push(chosen);
       }
       chosen.obs.push(r);
       chosen.callsign=r.callsign; chosen.lat=r.lat; chosen.lon=r.lon; chosen.alt=r.alt; chosen.gs=r.gs;
-      chosen.hdg=r.hdg; chosen.vs=r.vs; chosen.squawk=r.squawk;
+      chosen.hdg=r.hdg; chosen.vs=r.vs; chosen.squawk=r.squawk; chosen.positionAgeSec=r.positionAgeSec==null?null:r.positionAgeSec;
       if(r.reg) chosen.reg=r.reg;
       if(r.nic!=null) chosen.nic=r.nic;
       if(r.nacP!=null) chosen.nacP=r.nacP;
@@ -2761,7 +2780,7 @@
         if(o.gs>obsPhase.speedLimitKt){
           var keep={lat:ac.lat,lon:ac.lon,alt:ac.alt,gs:ac.gs,hdg:ac.hdg,vs:ac.vs,squawk:ac.squawk,callsign:ac.callsign};
           ac.lat=o.lat;ac.lon=o.lon;ac.alt=o.alt;ac.gs=o.gs;ac.hdg=o.hdg;ac.vs=o.vs;ac.squawk=o.squawk;ac.callsign=o.callsign;
-          addFlag(ac,"speed","Impossible ground speed: "+Math.round(o.gs)+" kt in "+obsPhase.label,"Uploaded report at "+o.tLabel+" gives "+Math.round(o.gs)+" kt at "+Math.round(o.alt).toLocaleString()+" ft, position "+posLabel(o.lat,o.lon)+". Flight Phase Context at that report is "+obsPhase.label+" ("+obsPhase.basis+"), so the speed threshold is "+obsPhase.speedLimitKt+" kt. That is implausible for a normal transport aircraft in this phase.","crit",o.tLabel);
+          addFlag(ac,"speed","Impossible ground speed: "+Math.round(o.gs)+" kt in "+obsPhase.label,"Uploaded report at "+o.tLabel+" gives "+Math.round(o.gs)+" kt at "+altText(o.alt)+", position "+posLabel(o.lat,o.lon)+". Flight Phase Context at that report is "+obsPhase.label+" ("+obsPhase.basis+"), so the speed threshold is "+obsPhase.speedLimitKt+" kt. That is implausible for a normal transport aircraft in this phase.","crit",o.tLabel);
           ac.lat=keep.lat;ac.lon=keep.lon;ac.alt=keep.alt;ac.gs=keep.gs;ac.hdg=keep.hdg;ac.vs=keep.vs;ac.squawk=keep.squawk;ac.callsign=keep.callsign;
         }
         if(o.squawk==="7500"||o.squawk==="7600"||o.squawk==="7700"){
@@ -2770,19 +2789,20 @@
         if(i===0) return;
         var prev=ac.obs[i-1], dt=o.epoch-prev.epoch;
         if(dt<=0) return;
+        var staleComparison=isStalePositionAge(prev.positionAgeSec)||isStalePositionAge(o.positionAgeSec);
+        var ageEvidence=" Position report age: previous "+(prev.positionAgeSec==null?"unknown":Math.round(prev.positionAgeSec)+" sec")+", current "+(o.positionAgeSec==null?"unknown":Math.round(o.positionAgeSec)+" sec")+".";
         var moved=nmBetween(prev.lat,prev.lon,o.lat,o.lon);
         var implied=moved/(dt/3600);
-        if(implied>700 && implied>o.gs*1.8 && moved>2){
-          addFlag(ac,"teleport","Position jump: implied speed "+Math.round(implied)+" kt","Between "+prev.tLabel+" and "+o.tLabel+" ("+Math.round(dt)+" sec) this track moved "+moved.toFixed(1)+" NM, an implied speed of about "+Math.round(implied)+" kt, while reporting "+Math.round(o.gs)+" kt. From "+posLabel(prev.lat,prev.lon)+" to "+posLabel(o.lat,o.lon)+".","crit",o.tLabel);
+        if(!staleComparison && implied>700 && implied>o.gs*1.8 && moved>2){
+          addFlag(ac,"teleport","Position jump: implied speed "+Math.round(implied)+" kt","Between "+prev.tLabel+" and "+o.tLabel+" ("+Math.round(dt)+" sec) this track moved "+moved.toFixed(1)+" NM, an implied speed of about "+Math.round(implied)+" kt, while reporting "+Math.round(o.gs)+" kt. From "+posLabel(prev.lat,prev.lon)+" to "+posLabel(o.lat,o.lon)+"."+ageEvidence,"crit",o.tLabel);
         }
-        var dAlt=o.alt-prev.alt;
-        var expected=(prev.vs/60)*dt;
-        if(Math.abs(dAlt)>obsPhase.altJumpFt && Math.abs(dAlt-expected)>obsPhase.altJumpFt){
-          addFlag(ac,"altjump","Altitude jump of "+Math.abs(Math.round(dAlt)).toLocaleString()+" ft ("+obsPhase.label+")","Altitude stepped from "+Math.round(prev.alt).toLocaleString()+" ft to "+Math.round(o.alt).toLocaleString()+" ft in "+Math.round(dt)+" sec, which does not match the reported vertical rate of "+Math.round(prev.vs)+" ft/min. Flight Phase Context is "+obsPhase.label+", so the altitude-jump threshold is "+obsPhase.altJumpFt.toLocaleString()+" ft unexplained by vertical rate.","warn",o.tLabel);
+        var dAlt=(o.alt==null||prev.alt==null)?null:o.alt-prev.alt;
+        if(!staleComparison && shouldFlagAltitudeJump(prev.alt,o.alt,prev.vs,o.gs,obsPhase.altJumpFt,dt)){
+          addFlag(ac,"altjump","Altitude jump of "+Math.abs(Math.round(dAlt)).toLocaleString()+" ft ("+obsPhase.label+")","Altitude stepped from "+altText(prev.alt)+" to "+altText(o.alt)+" in "+Math.round(dt)+" sec, which does not match the reported vertical rate of "+Math.round(prev.vs)+" ft/min. Flight Phase Context is "+obsPhase.label+", so the altitude-jump allowance is "+Math.round(altitudeJumpAllowanceFt(obsPhase.altJumpFt,dt)).toLocaleString()+" ft unexplained by vertical rate."+ageEvidence,"warn",o.tLabel);
         }
         var dh=Math.abs(o.hdg-prev.hdg); if(dh>180) dh=360-dh;
-        if(dh>90 && o.gs>300 && dt<=120){
-          addFlag(ac,"heading","Impossible heading change of "+Math.round(dh)+" degrees","Heading swung from "+Math.round(prev.hdg)+" to "+Math.round(o.hdg)+" degrees in "+Math.round(dt)+" sec at "+Math.round(o.gs)+" kt.","warn",o.tLabel);
+        if(!staleComparison && dh>90 && o.gs>300 && dt<=120){
+          addFlag(ac,"heading","Impossible heading change of "+Math.round(dh)+" degrees","Heading swung from "+Math.round(prev.hdg)+" to "+Math.round(o.hdg)+" degrees in "+Math.round(dt)+" sec at "+Math.round(o.gs)+" kt."+ageEvidence,"warn",o.tLabel);
         }
         if(prev.callsign!==o.callsign && prev.callsign.indexOf("ICAO ")!==0 && o.callsign.indexOf("ICAO ")!==0){
           addFlag(ac,"callsign","Callsign changed mid-track","ICAO "+ac.icao+" broadcast "+prev.callsign+" and then "+o.callsign+" at "+o.tLabel+". A genuine transponder identity does not normally change in flight. Check for a misconfigured transponder or a reused address.","warn",o.tLabel);
@@ -3033,7 +3053,7 @@
           icaoHexValidation:hexValidation(ac),
           injectedGhostPlane:!!ac.injectedGhost,
           position:posLabel(ac.lat,ac.lon), latitude:ac.lat, longitude:ac.lon,
-          altitudeFt:Math.round(ac.alt), groundSpeedKt:Math.round(ac.gs), headingDeg:Math.round(ac.hdg),
+          altitudeFt:ac.alt==null?null:Math.round(ac.alt), groundSpeedKt:Math.round(ac.gs), headingDeg:Math.round(ac.hdg),
           verticalRateFtMin:Math.round(ac.vs||0), squawk:String(ac.squawk||""),
           registration:ac.reg||null, recordedReports:ac.obs?ac.obs.length:0,
           gnssIntegrity:(ac.nic!=null||ac.nacP!=null||ac.sil!=null)?{nic:ac.nic,nacP:ac.nacP,sil:ac.sil}:null,
@@ -3043,7 +3063,7 @@
           positionAgeSec:ac.positionAgeSec==null?null:Math.round(ac.positionAgeSec),
           gpsAccuracyCluster:(function(){ var c=gpsClusterFor(ac); return c?{aircraft:c.callsigns,centre:posLabel(c.lat,c.lon),radiusNm:c.radiusNm,degradedReasons:gpsDegraded(ac).reasons}:null; })(),
           timelineReports:(ac.obs||[]).map(function(o){
-            return {at:o.tLabel,latitude:o.lat,longitude:o.lon,altitudeFt:Math.round(o.alt),groundSpeedKt:Math.round(o.gs),
+            return {at:o.tLabel,latitude:o.lat,longitude:o.lon,altitudeFt:o.alt==null?null:Math.round(o.alt),groundSpeedKt:Math.round(o.gs),
               headingDeg:Math.round(o.hdg),verticalRateFtMin:Math.round(o.vs||0),squawk:String(o.squawk||""),
               nic:o.nic==null?null:o.nic,nacP:o.nacP==null?null:o.nacP};
           }),
@@ -3088,7 +3108,7 @@
       lines.push((i+1)+". "+t.callsign+" ("+t.icao+", "+t.type+") - risk "+t.risk+"/100, "+t.band+", Threat Confidence "+t.threatConfidence+" ("+t.threatConfidenceScore+"/100)"+(t.watched?", on watchlist":"")+(t.injectedGhostPlane?", INJECTED GHOST PLANE (test copy)":""));
       lines.push("   ICAO 24-bit hex: "+(t.icaoHexValidation.valid?"valid":"INVALID")+", "+t.icaoHexValidation.allocation+", duplicate tracks using this hex: "+t.icaoHexValidation.duplicateCount+", type(s) reported: "+(t.icaoHexValidation.types.join(", ")||"none"));
       lines.push("   Route / capture: "+t.route);
-      lines.push("   Position: "+t.position+" ("+t.latitude.toFixed(5)+", "+t.longitude.toFixed(5)+") | Altitude: "+t.altitudeFt.toLocaleString()+" ft | Ground speed: "+t.groundSpeedKt+" kt | Heading: "+t.headingDeg+" deg | Vertical rate: "+t.verticalRateFtMin+" ft/min | Squawk: "+t.squawk);
+      lines.push("   Position: "+t.position+" ("+t.latitude.toFixed(5)+", "+t.longitude.toFixed(5)+") | Altitude: "+altText(t.altitudeFt)+" | Ground speed: "+t.groundSpeedKt+" kt | Heading: "+t.headingDeg+" deg | Vertical rate: "+t.verticalRateFtMin+" ft/min | Squawk: "+t.squawk);
       if(t.registration) lines.push("   Registration: "+t.registration);
       if(t.gnssIntegrity) lines.push("   GNSS integrity NIC/NACp/SIL: "+t.gnssIntegrity.nic+" / "+t.gnssIntegrity.nacP+" / "+t.gnssIntegrity.sil);
       lines.push("   Flight Phase Context: "+t.flightPhaseContext.label+" ("+t.flightPhaseContext.basis+"). Thresholds: "+t.flightPhaseContext.thresholdText+".");
@@ -3099,7 +3119,7 @@
       t.flags.forEach(function(f){
         lines.push("   FLAG ["+f.at+"] "+f.title+" ("+f.check+", +"+f.points+" pts)");
         lines.push("   Evidence: "+f.detail);
-        if(f.evidence) lines.push("   Values at flag: "+posLabel(f.evidence.lat,f.evidence.lon)+", "+f.evidence.alt.toLocaleString()+" ft, "+f.evidence.gs+" kt, heading "+f.evidence.hdg+" deg, squawk "+f.evidence.squawk+", risk after flag "+f.evidence.riskAfter+"/100");
+        if(f.evidence) lines.push("   Values at flag: "+posLabel(f.evidence.lat,f.evidence.lon)+", "+altText(f.evidence.alt)+", "+f.evidence.gs+" kt, heading "+f.evidence.hdg+" deg, squawk "+f.evidence.squawk+", risk after flag "+f.evidence.riskAfter+"/100");
       });
       if(t.crossCheck){
         lines.push("   Cross-check verdict: "+t.crossCheck.verdict+" (confidence: "+t.crossCheck.confidence+")");
@@ -3333,7 +3353,7 @@
           state.alertSeq++;
           state.alerts.unshift({id:state.alertSeq,acKey:ac.key,callsign:ac.callsign,icao:ac.icao,
             title:"Watchlist: "+ac.callsign+" entered "+airportWatch.airport.n+" watch area",
-            detail:"Now "+d.toFixed(1)+" NM from "+airportWatch.airport.n+" at "+Math.round(ac.alt).toLocaleString()+" ft, risk "+ac.risk+" out of 100.",
+            detail:"Now "+d.toFixed(1)+" NM from "+airportWatch.airport.n+" at "+altText(ac.alt)+", risk "+ac.risk+" out of 100.",
             when:nowLabel(),severity:"info"});
           if(state.alerts.length>120) state.alerts.length=120;
           toast(ac.callsign+" entered the "+airportWatch.airport.n+" watch area.");
@@ -3390,14 +3410,14 @@
       var dh=Math.abs(o.hdg-prev.hdg); if(dh>180) dh=360-dh;
       deltaHtml='<tr><th>Change from previous report</th><td>Moved '+moved.toFixed(2)+' NM'
         +(dt!=null?' in '+Math.round(dt)+' sec (implied '+(implied!=null?implied+" kt":"-")+')':"")
-        +', altitude '+(o.alt-prev.alt>=0?"+":"")+Math.round(o.alt-prev.alt).toLocaleString()+' ft, heading change '+Math.round(dh)+' deg, callsign '+esc(prev.callsign)+' to '+esc(o.callsign)+'.</td></tr>';
+        +', altitude '+((o.alt==null||prev.alt==null)?"not reported":(o.alt-prev.alt>=0?"+":"")+Math.round(o.alt-prev.alt).toLocaleString()+" ft")+', heading change '+Math.round(dh)+' deg, callsign '+esc(prev.callsign)+' to '+esc(o.callsign)+'.</td></tr>';
     }
     var flagsHere=Object.keys(ac.flags).map(function(fid){return ac.flags[fid];}).filter(function(f){ return f.at===o.tLabel; });
     table.innerHTML='<table class="kv-table">'
       +'<tr><th>Aircraft</th><td><span class="mono">'+esc(ac.callsign)+' - '+esc(ac.icao)+'</span>, risk '+ac.risk+'/100 ('+riskBand(ac.risk).label+')</td></tr>'
       +'<tr><th>Replay time</th><td class="mono">'+esc(o.tLabel)+'</td></tr>'
       +'<tr><th>Position</th><td class="mono">'+posLabel(o.lat,o.lon)+' ('+o.lat.toFixed(5)+', '+o.lon.toFixed(5)+')</td></tr>'
-      +'<tr><th>Altitude / speed / heading</th><td>'+Math.round(o.alt).toLocaleString()+' ft, '+Math.round(o.gs)+' kt, '+String(Math.round(o.hdg)).padStart(3,"0")+' deg, vertical rate '+Math.round(o.vs||0)+' ft/min, squawk '+esc(o.squawk)+'</td></tr>'
+      +'<tr><th>Altitude / speed / heading</th><td>'+altText(o.alt)+', '+Math.round(o.gs)+' kt, '+String(Math.round(o.hdg)).padStart(3,"0")+' deg, vertical rate '+Math.round(o.vs||0)+' ft/min, squawk '+esc(o.squawk)+'</td></tr>'
       +deltaHtml
       +'<tr><th>Flags at this step</th><td>'+(flagsHere.length?flagsHere.map(function(f){return "<strong>"+esc(f.title)+"</strong> - "+esc(f.detail);}).join("<br>"):"No new flag fired at this exact report. Flags for the whole track are in the detail panel and the report.")+'</td></tr>'
       +'</table>';
@@ -3639,9 +3659,9 @@
     var planAlt=toNum(inputs.planAlt);
     if(planAlt!=null){
       planChecks++;
-      var altDiff=Math.abs(ac.alt-planAlt);
+      var altDiff=ac.alt==null?null:Math.abs(ac.alt-planAlt);
       if(altDiff>4000) planBad++;
-      planDetail.push("altitude "+Math.round(ac.alt).toLocaleString()+" ft versus filed "+Math.round(planAlt).toLocaleString()+" ft (step climbs are normal)");
+      planDetail.push("altitude "+altText(ac.alt)+" versus filed "+Math.round(planAlt).toLocaleString()+" ft (step climbs are normal)");
     }
     var planGs=toNum(inputs.planGs);
     if(planGs!=null){
@@ -3677,7 +3697,7 @@
       return;
     }
     var rst=radarMlatStatus(ac);
-    el.innerHTML='<div class="status-line">Cross-checking <strong>'+esc(ac.callsign)+'</strong> <span class="mono">'+esc(ac.icao)+'</span>, risk '+ac.risk+'/100 ('+riskBand(ac.risk).label+'), Threat Confidence '+threatConfidence(ac).level+', ICAO hex '+(hexValidation(ac).valid?"valid":"INVALID")+', '+posLabel(ac.lat,ac.lon)+', '+Math.round(ac.alt).toLocaleString()+' ft, '+Math.round(ac.gs)+' kt. <strong>Radar/MLAT Cross-Check: '+esc(rst.label)+'.</strong> '+esc(rst.basis)
+    el.innerHTML='<div class="status-line">Cross-checking <strong>'+esc(ac.callsign)+'</strong> <span class="mono">'+esc(ac.icao)+'</span>, risk '+ac.risk+'/100 ('+riskBand(ac.risk).label+'), Threat Confidence '+threatConfidence(ac).level+', ICAO hex '+(hexValidation(ac).valid?"valid":"INVALID")+', '+posLabel(ac.lat,ac.lon)+', '+altText(ac.alt)+', '+Math.round(ac.gs)+' kt. <strong>Radar/MLAT Cross-Check: '+esc(rst.label)+'.</strong> '+esc(rst.basis)
       +(ac.mlatLat!=null?' This capture includes an MLAT position, pre-filled below.':"")
       +'</div>';
   }

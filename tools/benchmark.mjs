@@ -18,6 +18,7 @@ function validHex(icao) {
   return /^[0-9A-Fa-f]{6}$/.test(icao) && !/^(000000|FFFFFF)$/i.test(icao);
 }
 function phase(alt, vs, gs) {
+  if (alt == null) return vs > 300 ? "Takeoff/Climb" : "Cruise";
   if (alt < 10000 && vs < -300) return "Approach/Landing";
   if (alt < 10000 && vs > 300) return "Takeoff/Climb";
   if (alt < 3000) return gs > 180 ? "Takeoff/Climb" : "Approach/Landing";
@@ -32,7 +33,7 @@ function parseCsv(text) {
   return lines.map(l => {
     const v = l.split(","), o = {};
     cols.forEach((c, i) => o[c] = v[i]);
-    o.lat = +o.lat; o.lon = +o.lon; o.altitude_ft = +o.altitude_ft;
+    o.lat = +o.lat; o.lon = +o.lon; o.altitude_ft = o.altitude_ft === '' || o.altitude_ft == null ? null : +o.altitude_ft;
     o.ground_speed_kt = +o.ground_speed_kt; o.heading = +o.heading;
     o.vertical_rate = +o.vertical_rate; o.nic = +o.nic; o.nac_p = +o.nac_p; o.sil = +o.sil;
     o.t = Date.parse(o.timestamp) / 1000;
@@ -58,7 +59,10 @@ function detect(rows) {
       const dist = nmBetween(p.lat, p.lon, r.lat, r.lon);
       const impliedKt = dist / ((r.t - p.t) / 3600);
       if (impliedKt > 900) flags.add("teleport");
-      if (Math.abs(r.altitude_ft - p.altitude_ft) > ALT_LIMIT[ph]) flags.add("altjump");
+      const allowance = ALT_LIMIT[ph] + 1500 * ((r.t - p.t) / 60);
+      const dAlt = r.altitude_ft == null || p.altitude_ft == null ? null : r.altitude_ft - p.altitude_ft;
+      const expected = (p.vertical_rate / 60) * (r.t - p.t);
+      if (dAlt != null && r.ground_speed_kt >= 60 && Math.abs(dAlt) > allowance && Math.abs(dAlt - expected) > allowance) flags.add("altjump");
       let dh = Math.abs(r.heading - p.heading) % 360; if (dh > 180) dh = 360 - dh;
       if (dh > 90 && r.ground_speed_kt > 300) flags.add("heading");
     }
